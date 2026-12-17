@@ -1,6 +1,7 @@
 ## Unlock DE
 
 - [Главная](Home)
+- [Каталог контента](Content-Catalog)
 - [Установка](Installation)
 - [Восстановление](Recovery)
 - [Проблемы и решения](Troubleshooting)
