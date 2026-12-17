@@ -1,3 +1,5 @@
+![Баннер проекта Unlock DE](assets/unlock-de-banner.png)
+
 # Unlock DE
 
 **Нативный Windows-установщик с обновлённым интерфейсом в эстетике неонового Vice City.**
