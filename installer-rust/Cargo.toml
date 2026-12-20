@@ -1,6 +1,6 @@
 [package]
 name = "larp-unlocker-installer"
-version = "2.0.8-de.1"
+version = "2.0.8-de.3"
 edition = "2021"
 description = "Ultimate + Vintage unlocker installer for Gimzzy-Larp, CNF Larp, LarpCity and related builds"
 license = "MIT"
@@ -10,7 +10,9 @@ eframe = "0.29"
 egui = "0.29"
 rfd = "0.15"
 sha2 = "0.10"
+tray-icon = { version = "0.21", default-features = false }
 uuid = { version = "1", features = ["v4"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 winresource = "0.1"

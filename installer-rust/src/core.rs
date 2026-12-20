@@ -19,6 +19,7 @@ pub const PROXY_DLL: &[u8] = include_bytes!("../../proxy/xinput1_4.dll");
 const COMPANION_NAME: &str = "unlocker_original.dll";
 const SLOT_FILE_NAME: &str = "gimzzy_controller_slot.txt";
 const DLL_NAME: &str = "xinput1_4.dll";
+const SAVED_BIN_FILE: &str = "last_game_folder.txt";
 
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
@@ -39,7 +40,13 @@ fn new_id() -> String {
 }
 
 /// Executables that mark a supported game/install folder.
-const GAME_EXE_MARKERS: &[&str] = &["larp.exe", "larpcity.exe", "gimzzy.exe", "cnf.exe", "vodka.exe"];
+const GAME_EXE_MARKERS: &[&str] = &[
+    "larp.exe",
+    "larpcity.exe",
+    "gimzzy.exe",
+    "cnf.exe",
+    "vodka.exe",
+];
 const MINIXS_EXE_MARKERS: &[&str] = &["MiniXS.exe", "MiniVI.exe"];
 
 #[allow(dead_code)]
@@ -82,10 +89,7 @@ pub fn find_game_exe(bin: &Path) -> Option<PathBuf> {
 
 /// File name of the game executable in an install folder, if one is present.
 pub fn detected_exe_name(bin: &Path) -> Option<String> {
-    find_game_exe(bin).and_then(|p| {
-        p.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-    })
+    find_game_exe(bin).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
 }
 
 /// Validate a user-selected folder and return the install folder.
@@ -169,9 +173,8 @@ const GIMZZY_EXE_HASHES: &[&str] = &[
     "0F73DE2FDE1E192316D83AE2CFADAFE957841A48D8D5537DD17424D26084A758",
 ];
 /// SHA-256 of known LarpCity `larp.exe` builds (v1.3.0).
-const LARPCITY_EXE_HASHES: &[&str] = &[
-    "486050EC3B81A4688138F298DB549116249FFE67E558EEB55B51638903C4115C",
-];
+const LARPCITY_EXE_HASHES: &[&str] =
+    &["486050EC3B81A4688138F298DB549116249FFE67E558EEB55B51638903C4115C"];
 /// SHA-256 of known Vodka `vodka.exe` builds.
 const VODKA_EXE_HASHES: &[&str] = &[
     // Vodka build (27,332,096 bytes, Dec 2026)
@@ -217,133 +220,30 @@ pub fn classify_runner(bin: &Path) -> RunnerKind {
         }
         // Legacy Gimzzy detection: if the parent folder starts with "Gimzzy-Larp",
         // classify as Gimzzy even when the exe hash is not in the known list.
-        if parent.file_name().map(|n| n.to_string_lossy().to_lowercase().starts_with("gimzzy-larp")).unwrap_or(false) {
+        if parent
+            .file_name()
+            .map(|n| {
+                n.to_string_lossy()
+                    .to_lowercase()
+                    .starts_with("gimzzy-larp")
+            })
+            .unwrap_or(false)
+        {
             return RunnerKind::Gimzzy;
         }
         // Vodka detection: folder named "vodka-win64" or similar.
-        if parent.file_name().map(|n| n.to_string_lossy().to_lowercase().starts_with("vodka")).unwrap_or(false) {
+        if parent
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase().starts_with("vodka"))
+            .unwrap_or(false)
+        {
             return RunnerKind::Vodka;
         }
     }
     RunnerKind::Unknown
 }
 
-/// Replace `target` with `bytes`, backing up any previous file.
-/// Uses a staged file in the same folder, mirroring the PowerShell version.
-fn install_bytes(bin: &Path, file_name: &str, bytes: &[u8]) -> Result<String, String> {
-    let target = bin.join(file_name);
-    if target.is_file() && file_sha256_hex(&target)? == sha256_hex(bytes) {
-        if file_name == DLL_NAME {
-            return Ok("The selected DLL is already installed. No files were changed.".to_string());
-        }
-        return Ok(format!(
-            "The selected {file_name} is already installed. No files were changed."
-        ));
-    }
-    let id = new_id();
-    let staged = bin.join(format!("{file_name}.install-{id}.tmp"));
-    let backup = bin.join(format!("{file_name}.backup-{id}"));
-    let result = (|| -> Result<String, String> {
-        fs::write(&staged, bytes)
-            .map_err(|e| format!("Cannot write {}: {e}", staged.display()))?;
-        if target.exists() {
-            fs::rename(&target, &backup)
-                .map_err(|e| format!("Cannot back up {}: {e}", target.display()))?;
-            fs::rename(&staged, &target)
-                .map_err(|e| format!("Cannot install {}: {e}", target.display()))?;
-            Ok(format!(
-                "DLL installed. The previous DLL was saved as:\n{}",
-                backup.display()
-            ))
-        } else {
-            fs::rename(&staged, &target)
-                .map_err(|e| format!("Cannot install {}: {e}", target.display()))?;
-            Ok("DLL installed. There was no previous DLL to back up.".to_string())
-        }
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&staged);
-    }
-    result
-}
-
-fn set_xinput_file(bin: &Path, source_bytes: &[u8]) -> Result<String, String> {
-    let bin_path = get_game_bin(bin)?;
-    install_bytes(&bin_path, DLL_NAME, source_bytes)
-}
-
-/// Install the bundled (original) unlocker DLL.
-pub fn install_xinput(bin: &Path) -> Result<String, String> {
-    if sha256_hex(ORIGINAL_DLL) != EXPECTED_XINPUT_HASH {
-        return Err(
-            "The bundled DLL does not match the supplied file. No files were changed."
-                .to_string(),
-        );
-    }
-    set_xinput_file(bin, ORIGINAL_DLL)
-}
-
-/// Move the exact bundled unlocker DLL out of the bin folder into a backup.
-pub fn disable_xinput(bin: &Path) -> Result<String, String> {
-    let bin_path = get_game_bin(bin)?;
-    let target = bin_path.join(DLL_NAME);
-    if !target.is_file() {
-        return Err(
-            "No xinput1_4.dll is present in the selected bin folder. No files were changed."
-                .to_string(),
-        );
-    }
-    if file_sha256_hex(&target)? != EXPECTED_XINPUT_HASH {
-        return Err(
-            "The installed DLL does not match the bundled unlocker. No files were changed."
-                .to_string(),
-        );
-    }
-    let backup = bin_path.join(format!("{DLL_NAME}.backup-{}", new_id()));
-    fs::rename(&target, &backup)
-        .map_err(|e| format!("Cannot save {} as backup: {e}", target.display()))?;
-    Ok(format!(
-        "Unlocker disabled. The DLL was saved as:\n{}\n\nUse Restore a backup to put it back.",
-        backup.display()
-    ))
-}
-
-fn is_backup_file_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("xinput1_4.dll.backup-") else {
-        return false;
-    };
-    rest.len() == 32
-        && rest
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
-/// Restore a backup previously created by this installer in the same bin.
-pub fn restore_xinput(bin: &Path, backup: &Path) -> Result<String, String> {
-    let bin_path = get_game_bin(bin)?;
-    let backup_abs = std::path::absolute(backup)
-        .map_err(|e| format!("Cannot resolve backup {}: {e}", backup.display()))?;
-    let same_dir = backup_abs
-        .parent()
-        .map(|p| p.to_string_lossy().to_lowercase() == bin_path.to_string_lossy().to_lowercase())
-        .unwrap_or(false);
-    let name_ok = backup_abs
-        .file_name()
-        .map(|n| is_backup_file_name(&n.to_string_lossy()))
-        .unwrap_or(false);
-    if !same_dir || !name_ok || !backup_abs.is_file() {
-        return Err(
-            "Select an existing installer-created backup from the chosen bin folder."
-                .to_string(),
-        );
-    }
-    let bytes = fs::read(&backup_abs)
-        .map_err(|e| format!("Cannot read backup {}: {e}", backup_abs.display()))?;
-    install_bytes(&bin_path, DLL_NAME, &bytes)
-}
-
 /// Read the configured controller slot, if one is stored in the bin folder.
-#[allow(dead_code)] // exercised by unit tests; used by future GUI flows
 pub fn get_controller_slot(bin: &Path) -> Option<u32> {
     let bin_path = get_game_bin(bin).ok()?;
     let text = fs::read_to_string(bin_path.join(SLOT_FILE_NAME)).ok()?;
@@ -357,45 +257,6 @@ pub fn get_controller_slot(bin: &Path) -> Option<u32> {
     None
 }
 
-pub fn set_controller_slot(bin: &Path, slot: u32) -> Result<String, String> {
-    if slot > 255 {
-        return Err("The joystick number must be from 0 to 255. No files were changed.".to_string());
-    }
-    let bin_path = get_game_bin(bin)?;
-    let path = bin_path.join(SLOT_FILE_NAME);
-    let value = slot.to_string();
-    if let Ok(existing) = fs::read_to_string(&path) {
-        if existing == value {
-            return Ok("Controller slot is already configured.".to_string());
-        }
-    }
-    let id = new_id();
-    let staged = bin_path.join(format!("{SLOT_FILE_NAME}.install-{id}.tmp"));
-    let backup = bin_path.join(format!("{SLOT_FILE_NAME}.backup-{id}"));
-    let result = (|| -> Result<String, String> {
-        fs::write(&staged, value.as_bytes())
-            .map_err(|e| format!("Cannot write {}: {e}", staged.display()))?;
-        if path.exists() {
-            fs::rename(&path, &backup)
-                .map_err(|e| format!("Cannot back up {}: {e}", path.display()))?;
-            fs::rename(&staged, &path)
-                .map_err(|e| format!("Cannot save {}: {e}", path.display()))?;
-            Ok(format!(
-                "Previous controller slot file saved as:\n{}",
-                backup.display()
-            ))
-        } else {
-            fs::rename(&staged, &path)
-                .map_err(|e| format!("Cannot save {}: {e}", path.display()))?;
-            Ok("Controller slot saved.".to_string())
-        }
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&staged);
-    }
-    result
-}
-
 fn assert_embedded(bytes: &[u8], expected: &str, description: &str) -> Result<(), String> {
     if sha256_hex(bytes) != expected {
         return Err(format!(
@@ -405,120 +266,520 @@ fn assert_embedded(bytes: &[u8], expected: &str, description: &str) -> Result<()
     Ok(())
 }
 
-/// Full "Install + controller" operation: companion DLL, slot file, proxy DLL.
-pub fn install_controller_beta(bin: &Path, slot: u32) -> Result<String, String> {
-    let bin_path = get_game_bin(bin)?;
-    if slot > 255 {
-        return Err("The joystick number must be from 0 to 255. No files were changed.".to_string());
-    }
-    assert_embedded(ORIGINAL_DLL, EXPECTED_XINPUT_HASH, "The supplied unlocker")?;
-    assert_embedded(PROXY_DLL, EXPECTED_PROXY_HASH, "The beta proxy")?;
+// ---------------------------------------------------------------------------
+// Install, update and restore
+// ---------------------------------------------------------------------------
 
-    let companion = bin_path.join(COMPANION_NAME);
-    if companion.is_file() {
-        if file_sha256_hex(&companion)? != EXPECTED_XINPUT_HASH {
-            return Err(
-                "The existing unlocker_original.dll does not match the beta package. No files were changed."
-                    .to_string(),
-            );
+/// Folder in the bin folder for every file the installer moves aside.
+pub const BACKUP_DIR: &str = "UnlockDE-backup";
+/// Files the game had before the install. `restore` puts them back.
+const ORIGINALS_DIR: &str = "original";
+/// `<name>.backup-<id>` files that versions before 2.0.8-de.3 left in the bin folder.
+const LEGACY_DIR: &str = "legacy";
+const MANIFEST_FILE: &str = "install.txt";
+const TRASH_PREFIX: &str = "trash-";
+pub const DEFAULT_CONTROLLER_SLOT: u32 = 0;
+/// Executables the installer can patch, in the order `restore` checks them.
+const PATCHABLE_EXES: &[&str] = &["larp.exe", "vodka.exe", "MiniXS.exe", "MiniVI.exe"];
+
+pub fn backup_dir(bin: &Path) -> PathBuf {
+    bin.join(BACKUP_DIR)
+}
+
+fn originals_dir(bin: &Path) -> PathBuf {
+    backup_dir(bin).join(ORIGINALS_DIR)
+}
+
+fn is_own_dll(hash: &str) -> bool {
+    hash == EXPECTED_XINPUT_HASH || hash == EXPECTED_PROXY_HASH
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// What `install` or `restore` did: one line per file.
+pub struct Report {
+    pub lines: Vec<String>,
+    pub backup_dir: PathBuf,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InstallState {
+    NotInstalled,
+    /// Installed by this installer version.
+    Current,
+    /// Installed by an earlier version.
+    Older,
+}
+
+/// Options of the last install in a bin folder.
+pub struct Manifest {
+    pub version: String,
+    pub controller: bool,
+}
+
+pub fn read_manifest(bin: &Path) -> Option<Manifest> {
+    let text = fs::read_to_string(backup_dir(bin).join(MANIFEST_FILE)).ok()?;
+    let mut version = None;
+    let mut controller = false;
+    for line in text.lines() {
+        match line.split_once('=') {
+            Some(("version", v)) => version = Some(v.trim().to_string()),
+            Some(("controller", v)) => controller = v.trim() == "1",
+            _ => {}
         }
+    }
+    Some(Manifest {
+        version: version?,
+        controller,
+    })
+}
+
+fn write_manifest(bin: &Path, controller: bool) -> Result<(), String> {
+    let path = backup_dir(bin).join(MANIFEST_FILE);
+    let text = format!(
+        "version={}\ncontroller={}\n",
+        env!("CARGO_PKG_VERSION"),
+        u8::from(controller)
+    );
+    fs::write(&path, text).map_err(|e| format!("Cannot write {}: {e}", path.display()))
+}
+
+pub fn install_state(bin: &Path) -> InstallState {
+    let Ok(bin) = get_game_bin(bin) else {
+        return InstallState::NotInstalled;
+    };
+    if let Some(manifest) = read_manifest(&bin) {
+        return if manifest.version == env!("CARGO_PKG_VERSION") {
+            InstallState::Current
+        } else {
+            InstallState::Older
+        };
+    }
+    let dll_is_ours = file_sha256_hex(&bin.join(DLL_NAME)).is_ok_and(|h| is_own_dll(&h));
+    if dll_is_ours || has_controller_files(&bin) || !legacy_backups(&bin).is_empty() {
+        InstallState::Older
     } else {
-        let staged = bin_path.join(format!("{COMPANION_NAME}.install-{}.tmp", new_id()));
-        let mut companion_result: Result<(), String> = fs::write(&staged, ORIGINAL_DLL)
-            .map_err(|e| format!("Cannot install companion unlocker: {e}"));
-        if companion_result.is_ok() {
-            match file_sha256_hex(&staged) {
-                Ok(hash) if hash == EXPECTED_XINPUT_HASH => {
-                    companion_result = fs::rename(&staged, &companion)
-                        .map_err(|e| format!("Cannot install companion unlocker: {e}"));
-                }
-                _ => {
-                    companion_result = Err(
-                        "The staged unlocker does not match the beta package. No files were changed."
-                            .to_string(),
-                    );
-                }
-            }
-        }
-        if let Err(e) = companion_result {
-            let _ = fs::remove_file(&staged);
-            return Err(e);
-        }
-    }
-
-    let config_result = set_controller_slot(&bin_path, slot)?;
-    match set_xinput_file(&bin_path, PROXY_DLL) {
-        Ok(result) => Ok(format!(
-            "Controller beta installed.\n{result}\n{config_result}\n\nStart the game normally with your existing launcher."
-        )),
-        Err(e) => Err(format!(
-            "Beta installation failed: {e}\nThe companion or controller slot file may have been created or updated. Existing files are preserved as backups.\n{config_result}"
-        )),
+        InstallState::NotInstalled
     }
 }
 
-/// Search common locations for an existing game folder (auto-detection),
-/// mirroring Find-GameBinAuto from Installer.ps1.
-///
-/// Fast path: checks the installer's folder and its bin/ subfolder first,
-/// then user dirs (Desktop/Documents/Downloads), then Program Files.
-/// Returns immediately on first validated match via `get_game_bin`.
-pub fn find_game_bin_auto() -> Option<PathBuf> {
-    // Fast roots — ordered by likelihood, minimal I/O
-    let mut roots: Vec<PathBuf> = Vec::with_capacity(6);
+/// True when the folder has files from the "Install + controller" setup.
+pub fn has_controller_files(bin: &Path) -> bool {
+    let Ok(bin_path) = get_game_bin(bin) else {
+        return false;
+    };
+    bin_path.join(COMPANION_NAME).is_file()
+        || bin_path.join(SLOT_FILE_NAME).is_file()
+        || file_sha256_hex(&bin_path.join(DLL_NAME)).is_ok_and(|h| h == EXPECTED_PROXY_HASH)
+}
 
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
-        }
-    }
-    if let Some(profile) = std::env::var_os("USERPROFILE") {
-        let profile = PathBuf::from(profile);
-        roots.push(profile.join("Desktop"));
-        roots.push(profile.join("Documents"));
-        roots.push(profile.join("Downloads"));
-    }
-    // Only add Program Files if they exist (avoid fs calls on missing dirs)
-    for p in [r"C:\Program Files", r"C:\Program Files (x86)"] {
-        let pb = PathBuf::from(p);
-        if pb.is_dir() {
-            roots.push(pb);
-        }
-    }
+/// The original file name of a legacy backup: `larp.exe.backup-<id>` -> `larp.exe`.
+fn legacy_base_name(name: &str) -> Option<&str> {
+    let (base, id) = name.rsplit_once(".backup-")?;
+    (id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(base)
+}
 
-    // Candidates to test: each root itself, and each root's bin/ subfolder.
-    // Also test every immediate subdirectory of each root (covers folders named
-    // anything — e.g. "My Games", "Larp install" — because get_game_bin
-    // validates authoritatively (marker exe, bin folder logic, Gimzzy paths).
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    for root in roots.iter() {
-        candidates.push(root.clone());              // root itself
-        let bin = root.join("bin");
-        if bin.is_dir() {
-            candidates.push(bin);                     // root/bin
-        }
-        // immediate subdirectories of the root (covers any folder name)
-        if let Ok(entries) = fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let sub = entry.path();
-                if sub.is_dir() {
-                    candidates.push(sub);
-                }
+/// Backups that older installer versions left in the bin folder.
+pub fn legacy_backups(bin: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(bin) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && legacy_base_name(&file_name_of(p)).is_some())
+        .collect();
+    out.sort();
+    out
+}
+
+/// Move `file` into `dir`. A taken name gets an id suffix.
+fn move_into(file: &Path, dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+    let name = file_name_of(file);
+    let mut dest = dir.join(&name);
+    if dest.exists() {
+        dest = dir.join(format!("{name}.{}", new_id()));
+    }
+    fs::rename(file, &dest)
+        .map_err(|e| format!("Cannot move {} to {}: {e}", file.display(), dest.display()))?;
+    Ok(dest)
+}
+
+/// Remove a file that this installer wrote. It moves into the backup folder
+/// first, so a DLL that the running game holds open still leaves the bin folder.
+fn discard(bin: &Path, file: &Path) -> Result<(), String> {
+    let dir = backup_dir(bin);
+    fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+    let trash = dir.join(format!("{TRASH_PREFIX}{}-{}", new_id(), file_name_of(file)));
+    fs::rename(file, &trash).map_err(|e| format!("Cannot remove {}: {e}", file.display()))?;
+    let _ = fs::remove_file(&trash);
+    Ok(())
+}
+
+/// Delete trash that a running game kept locked during an earlier run, and
+/// staged files that an interrupted run left in the bin folder.
+fn empty_trash(bin: &Path) {
+    if let Ok(entries) = fs::read_dir(backup_dir(bin)) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(TRASH_PREFIX)
+            {
+                let _ = fs::remove_file(entry.path());
             }
         }
     }
-    // Deduplicate candidates to avoid redundant get_game_bin calls
-    let mut seen: Vec<PathBuf> = Vec::new();
-    for cand in candidates {
-        if seen.iter().any(|s| *s == cand) {
-            continue;
-        }
-        seen.push(cand.clone());
-        if let Ok(found) = get_game_bin(&cand) {
-            return Some(found);
+    if let Ok(entries) = fs::read_dir(bin) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".tmp") && (name.contains(".install-") || name.contains(".prepatch-"))
+            {
+                let _ = fs::remove_file(entry.path());
+            }
         }
     }
-    None
+}
+
+/// Write `bytes` to `target` through a staged file in the same folder.
+/// An existing file moves into `aside`, or is discarded when `aside` is None.
+fn write_file(
+    bin: &Path,
+    target: &Path,
+    bytes: &[u8],
+    aside: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    let staged =
+        target.with_file_name(format!("{}.install-{}.tmp", file_name_of(target), new_id()));
+    fs::write(&staged, bytes).map_err(|e| format!("Cannot write {}: {e}", staged.display()))?;
+    let mut moved = None;
+    if target.exists() {
+        let result = match aside {
+            Some(dir) => move_into(target, dir).map(Some),
+            None => discard(bin, target).map(|()| None),
+        };
+        match result {
+            Ok(m) => moved = m,
+            Err(e) => {
+                let _ = fs::remove_file(&staged);
+                return Err(e);
+            }
+        }
+    }
+    if let Err(e) = fs::rename(&staged, target) {
+        let _ = fs::remove_file(&staged);
+        if let Some(m) = &moved {
+            let _ = fs::rename(m, target);
+        }
+        return Err(format!("Cannot install {}: {e}", target.display()));
+    }
+    Ok(moved)
+}
+
+/// Put one bundled DLL in place. A file from the game moves to the originals.
+fn put_dll(bin: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    let target = bin.join(name);
+    let new_hash = sha256_hex(bytes);
+    let old_hash = if target.is_file() {
+        Some(file_sha256_hex(&target)?)
+    } else {
+        None
+    };
+    Ok(match old_hash {
+        Some(old) if old == new_hash => format!("{name}: already up to date (SHA-256 {new_hash})"),
+        Some(old) if is_own_dll(&old) => {
+            write_file(bin, &target, bytes, None)?;
+            format!("{name}: replaced the previous installer file\n  SHA-256 {old} -> {new_hash}")
+        }
+        Some(old) => {
+            let saved = write_file(bin, &target, bytes, Some(&originals_dir(bin)))?;
+            let saved = saved.map(|p| p.display().to_string()).unwrap_or_default();
+            format!("{name}: installed, the game's file was moved to {saved}\n  SHA-256 {old} -> {new_hash}")
+        }
+        None => {
+            write_file(bin, &target, bytes, None)?;
+            format!("{name}: installed (SHA-256 {new_hash})")
+        }
+    })
+}
+
+/// Remove the companion DLL and slot file of the controller setup. Only
+/// files this installer wrote are removed (matching hash or slot format).
+fn remove_controller_files(bin: &Path) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    let companion = bin.join(COMPANION_NAME);
+    if companion.is_file() {
+        if file_sha256_hex(&companion)? == EXPECTED_XINPUT_HASH {
+            discard(bin, &companion)?;
+            lines.push(format!("{COMPANION_NAME}: removed"));
+        } else {
+            lines.push(format!(
+                "{COMPANION_NAME}: kept, this installer did not write it"
+            ));
+        }
+    }
+    let slot = bin.join(SLOT_FILE_NAME);
+    if slot.is_file() {
+        if get_controller_slot(bin).is_some() {
+            discard(bin, &slot)?;
+            lines.push(format!("{SLOT_FILE_NAME}: removed"));
+        } else {
+            lines.push(format!(
+                "{SLOT_FILE_NAME}: kept, this installer did not write it"
+            ));
+        }
+    }
+    Ok(lines)
+}
+
+/// Patch kind that fits an exe name, for backups whose runner is unknown.
+fn kind_for_name(name: &str) -> Option<ExeKind> {
+    let lower = name.to_lowercase();
+    match lower.as_str() {
+        "larp.exe" | "vodka.exe" => Some(ExeKind::Larp { force: true }),
+        "minixs.exe" | "minivi.exe" => Some(ExeKind::MiniXs),
+        _ => None,
+    }
+}
+
+/// Move old `<name>.backup-<id>` files into the backup folder. The newest
+/// backup that holds the game's own file becomes the saved original.
+fn migrate_legacy(bin: &Path) -> Result<Option<String>, String> {
+    let mut files = legacy_backups(bin);
+    if files.is_empty() {
+        return Ok(None);
+    }
+    files.sort_by_key(|p| std::cmp::Reverse(fs::metadata(p).and_then(|m| m.modified()).ok()));
+    let originals = originals_dir(bin);
+    let mut kept = 0;
+    for file in &files {
+        let name = file_name_of(file);
+        let base = legacy_base_name(&name).unwrap_or(&name).to_string();
+        let saved = originals.join(&base);
+        let is_original = !saved.exists()
+            && if base == DLL_NAME {
+                file_sha256_hex(file).is_ok_and(|h| !is_own_dll(&h))
+            } else {
+                kind_for_name(&base)
+                    .is_some_and(|kind| fs::read(file).is_ok_and(|b| exe_is_pristine(kind, &b)))
+            };
+        if is_original {
+            fs::create_dir_all(&originals)
+                .map_err(|e| format!("Cannot create {}: {e}", originals.display()))?;
+            fs::rename(file, &saved).map_err(|e| format!("Cannot move {}: {e}", file.display()))?;
+            kept += 1;
+        } else {
+            move_into(file, &backup_dir(bin).join(LEGACY_DIR))?;
+        }
+    }
+    Ok(Some(format!(
+        "Moved {} old backup files from the game folder into {BACKUP_DIR} ({kept} kept as originals)",
+        files.len()
+    )))
+}
+
+/// Patch the game exe when this runner needs it.
+fn patch_game_exe(bin: &Path) -> Option<String> {
+    let (exe, kind) = exe_patch_kind(bin)?;
+    let name = file_name_of(&exe);
+    Some(match patch_exe_file(bin, &exe, kind) {
+        Ok(r) if r.already_patched => {
+            format!("{name}: already patched (SHA-256 {})", r.sha256_after)
+        }
+        Ok(r) => format!(
+            "{name}: patched{}\n  SHA-256 {} -> {}",
+            r.backup
+                .map(|p| format!(", the unpatched exe was saved to {}", p.display()))
+                .unwrap_or_default(),
+            r.sha256_before,
+            r.sha256_after
+        ),
+        // The Gimzzy runner is unlocked by the DLL alone.
+        Err(_) if classify_runner(bin) == RunnerKind::Gimzzy => return None,
+        Err(e) => format!("{name}: not patched. {e}"),
+    })
+}
+
+/// Install or update the unlocker in a bin folder.
+pub fn install(bin: &Path, controller: bool) -> Result<Report, String> {
+    let bin = get_game_bin(bin)?;
+    assert_embedded(ORIGINAL_DLL, EXPECTED_XINPUT_HASH, "The bundled unlocker")?;
+    assert_embedded(
+        PROXY_DLL,
+        EXPECTED_PROXY_HASH,
+        "The bundled controller proxy",
+    )?;
+    let dir = backup_dir(&bin);
+    fs::create_dir_all(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+    empty_trash(&bin);
+    let mut lines = Vec::new();
+    lines.extend(migrate_legacy(&bin)?);
+    if controller {
+        // The proxy forwards to the companion, so the companion goes first.
+        lines.push(put_dll(&bin, COMPANION_NAME, ORIGINAL_DLL)?);
+        if get_controller_slot(&bin).is_none() {
+            let slot = bin.join(SLOT_FILE_NAME);
+            let aside = slot.is_file().then(|| originals_dir(&bin));
+            let value = DEFAULT_CONTROLLER_SLOT.to_string();
+            write_file(&bin, &slot, value.as_bytes(), aside.as_deref())?;
+            lines.push(format!("{SLOT_FILE_NAME}: set to joystick {value}"));
+        }
+        lines.push(put_dll(&bin, DLL_NAME, PROXY_DLL)?);
+    } else {
+        lines.push(put_dll(&bin, DLL_NAME, ORIGINAL_DLL)?);
+        lines.extend(remove_controller_files(&bin)?);
+    }
+    lines.extend(patch_game_exe(&bin));
+    write_manifest(&bin, controller)?;
+    Ok(Report {
+        lines,
+        backup_dir: dir,
+    })
+}
+
+/// True when the install recorded in this folder is no longer complete,
+/// for example after a game or launcher update replaced a file.
+pub fn needs_repair(bin: &Path) -> bool {
+    let Ok(bin) = get_game_bin(bin) else {
+        return false;
+    };
+    let Some(manifest) = read_manifest(&bin) else {
+        return false;
+    };
+    let has = |name: &str, hash: &str| file_sha256_hex(&bin.join(name)).is_ok_and(|h| h == hash);
+    let dll = if manifest.controller {
+        EXPECTED_PROXY_HASH
+    } else {
+        EXPECTED_XINPUT_HASH
+    };
+    if !has(DLL_NAME, dll) || (manifest.controller && !has(COMPANION_NAME, EXPECTED_XINPUT_HASH)) {
+        return true;
+    }
+    exe_patch_kind(&bin).is_some_and(|(exe, kind)| {
+        fs::read(&exe).is_ok_and(|b| matches!(patched_exe_bytes(kind, &b), Ok(Some(_))))
+    })
+}
+
+/// Why the game exe cannot be patched, when it needs a patch and this
+/// version does not support its build. None when it is patched or needs none.
+pub fn exe_patch_error(bin: &Path) -> Option<String> {
+    let bin = get_game_bin(bin).ok()?;
+    let (exe, kind) = exe_patch_kind(&bin)?;
+    if classify_runner(&bin) == RunnerKind::Gimzzy {
+        return None;
+    }
+    let bytes = fs::read(&exe).ok()?;
+    patched_exe_bytes(kind, &bytes)
+        .err()
+        .map(|e| format!("{}: {e}", file_name_of(&exe)))
+}
+
+/// Undo the install: put back the saved originals and remove the installer's files.
+pub fn restore(bin: &Path) -> Result<Report, String> {
+    let bin = get_game_bin(bin)?;
+    let dir = backup_dir(&bin);
+    let originals = originals_dir(&bin);
+    // Without the manifest a running watcher no longer repairs this folder.
+    let _ = fs::remove_file(dir.join(MANIFEST_FILE));
+    empty_trash(&bin);
+    let mut lines = Vec::new();
+    lines.extend(migrate_legacy(&bin)?);
+    for name in PATCHABLE_EXES {
+        match restore_exe_original(&bin, name).map_err(|e| format!("{name}: {e}"))? {
+            ExeRestore::NoOriginal => {}
+            ExeRestore::Restored(r) => {
+                lines.push(format!("{name}: original put back (SHA-256 {})", r.sha256_after))
+            }
+            ExeRestore::Stale => lines.push(format!(
+                "{name}: kept, the game updated it after the install. The older saved original moved to {BACKUP_DIR}\\{LEGACY_DIR}"
+            )),
+        }
+    }
+    if let Some((exe, kind)) = exe_patch_kind(&bin) {
+        if fs::read(&exe).is_ok_and(|b| matches!(patched_exe_bytes(kind, &b), Ok(None))) {
+            lines.push(format!(
+                "{}: still patched, {BACKUP_DIR} has no saved original",
+                file_name_of(&exe)
+            ));
+        }
+    }
+    let dll = bin.join(DLL_NAME);
+    if file_sha256_hex(&dll).is_ok_and(|h| is_own_dll(&h)) {
+        discard(&bin, &dll)?;
+        lines.push(format!("{DLL_NAME}: removed"));
+    }
+    lines.extend(remove_controller_files(&bin)?);
+    // Put back every other saved original whose place is now free.
+    if let Ok(entries) = fs::read_dir(&originals) {
+        for entry in entries.flatten() {
+            let target = bin.join(entry.file_name());
+            if !target.exists() {
+                fs::rename(entry.path(), &target)
+                    .map_err(|e| format!("Cannot put back {}: {e}", target.display()))?;
+                lines.push(format!(
+                    "{}: the game's original file put back",
+                    file_name_of(&target)
+                ));
+            }
+        }
+    }
+    let _ = fs::remove_dir(&originals);
+    let _ = fs::remove_dir(&dir);
+    if lines.is_empty() {
+        lines.push("Nothing to restore: no files from this installer were found.".to_string());
+    }
+    Ok(Report {
+        lines,
+        backup_dir: dir,
+    })
+}
+
+/// Per-user settings folder: %APPDATA%\UnlockDE
+pub fn app_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("UnlockDE"))
+}
+
+fn saved_bin_file() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join(SAVED_BIN_FILE))
+}
+
+/// Remember `bin` for the next start. Failure only means it is not remembered.
+pub fn save_game_bin(bin: &Path) {
+    if let Some(file) = saved_bin_file() {
+        let _ = save_game_bin_at(&file, bin);
+    }
+}
+
+/// Forget the remembered game folder.
+pub fn forget_game_bin() {
+    if let Some(file) = saved_bin_file() {
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// The remembered game folder, if it still holds a supported game.
+pub fn load_saved_game_bin() -> Option<PathBuf> {
+    load_game_bin_at(&saved_bin_file()?)
+}
+
+fn save_game_bin_at(file: &Path, bin: &Path) -> Result<(), String> {
+    let text = bin
+        .to_str()
+        .ok_or("The folder path is not valid Unicode.")?;
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+    }
+    fs::write(file, text).map_err(|e| format!("Cannot write {}: {e}", file.display()))
+}
+
+fn load_game_bin_at(file: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(file).ok()?;
+    get_game_bin(Path::new(text.trim())).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -527,7 +788,6 @@ pub fn find_game_bin_auto() -> Option<PathBuf> {
 
 /// File name of the LarpCity emulator executable patched below.
 const LARP_EXE_NAME: &str = "larp.exe";
-const LARP_EXE_BACKUP_PREFIX: &str = "larp.exe.backup-";
 
 /// (unpatched, patched) byte patterns for LarpCity v1.3.0 `larp.exe`.
 ///
@@ -688,7 +948,6 @@ pub enum LarpPatchError {
     AmbiguousSite(usize),
     MixedState,
     NoBackup,
-    BackupNotPristine,
     Message(String),
 }
 
@@ -715,11 +974,7 @@ impl std::fmt::Display for LarpPatchError {
             ),
             LarpPatchError::NoBackup => write!(
                 f,
-                "No larp.exe backup from this installer was found in the selected bin folder. No files were changed."
-            ),
-            LarpPatchError::BackupNotPristine => write!(
-                f,
-                "The newest larp.exe backup is not a pristine original. No files were changed."
+                "No original exe was saved by this installer in the selected bin folder. No files were changed."
             ),
             LarpPatchError::Message(m) => write!(f, "{m}"),
         }
@@ -850,68 +1105,40 @@ fn larp_exe_path(bin_path: &Path) -> Result<PathBuf, LarpPatchError> {
     Err(LarpPatchError::NoExe)
 }
 
-fn is_exe_backup_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix(LARP_EXE_BACKUP_PREFIX) else {
-        return false;
-    };
-    rest.len() == 32
-        && rest
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+fn minixs_exe_path(bin: &Path) -> Option<PathBuf> {
+    ["MiniXS.exe", "MiniVI.exe"]
+        .iter()
+        .map(|n| bin.join(n))
+        .find(|p| p.is_file())
 }
 
-/// Newest `larp.exe.backup-<id>` created by this installer, if any.
-pub fn find_latest_larp_exe_backup(bin: &Path) -> Option<PathBuf> {
-    let bin_path = resolve_bin(bin);
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in fs::read_dir(&bin_path).ok()?.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !is_exe_backup_name(&name) {
-            continue;
-        }
-        let modified = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .unwrap_or(std::time::UNIX_EPOCH);
-        let candidate = (modified, entry.path());
-        if best.as_ref().is_none_or(|(t, _)| candidate.0 > *t) {
-            best = Some(candidate);
-        }
-    }
-    best.map(|(_, p)| p)
-}
-
-/// Replace the exe contents with `new_bytes` (whose SHA-256 must be
-/// `expected_hash`), first copying the current exe to a fresh backup.
-fn swap_exe_bytes(
-    exe: &Path,
-    new_bytes: &[u8],
-    expected_hash: &str,
-) -> Result<PathBuf, LarpPatchError> {
+/// Replace the exe contents with `new_bytes` (whose SHA-256 must be `expected_hash`).
+fn swap_exe_bytes(exe: &Path, new_bytes: &[u8], expected_hash: &str) -> Result<(), LarpPatchError> {
     let id = new_id();
     let dir = exe.parent().unwrap_or_else(|| Path::new("."));
-    let exe_name = exe.file_name().and_then(|n| n.to_str()).unwrap_or(LARP_EXE_NAME);
-    let backup = dir.join(format!("{exe_name}.backup-{id}"));
+    let exe_name = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(LARP_EXE_NAME);
     let staged = dir.join(format!("{exe_name}.install-{id}.tmp"));
-    let trash = dir.join(format!("{exe_name}.prepatch-{id}.tmp"));
+    // The old exe leaves through the backup folder, so a locked leftover
+    // never stays in the bin folder.
+    let trash = backup_dir(dir).join(format!("{TRASH_PREFIX}{id}-{exe_name}"));
     let ctx = |what: &str, e: std::io::Error| {
         LarpPatchError::Message(format!("Cannot {what} {}: {e}", exe.display()))
     };
-
-    fs::copy(exe, &backup).map_err(|e| ctx("back up", e))?;
     let result = (|| -> Result<(), LarpPatchError> {
+        fs::create_dir_all(backup_dir(dir)).map_err(|e| ctx("prepare the backup folder for", e))?;
         fs::write(&staged, new_bytes).map_err(|e| ctx("write the updated exe", e))?;
-        let staged_hash = sha256_hex(
-            &fs::read(&staged).map_err(|e| ctx("verify the updated exe", e))?,
-        );
+        let staged_hash =
+            sha256_hex(&fs::read(&staged).map_err(|e| ctx("verify the updated exe", e))?);
         if staged_hash != expected_hash {
             return Err(LarpPatchError::Message(format!(
                 "The updated {} did not verify. The original was kept.",
                 exe.display()
             )));
         }
-        fs::rename(exe, &trash).map_err(|e| ctx("replace", e))?;
+        fs::rename(exe, &trash).map_err(|e| ctx("replace (close the game first)", e))?;
         if let Err(e) = fs::rename(&staged, exe) {
             let _ = fs::rename(&trash, exe);
             return Err(ctx("replace", e));
@@ -922,40 +1149,52 @@ fn swap_exe_bytes(
     if result.is_err() {
         let _ = fs::remove_file(&staged);
     }
-    result?;
-    Ok(backup)
+    result
 }
 
-/// Patch `larp.exe` in a bin folder so the LarpCity runner reports every
-/// package and durable as owned. Backs the original up first; refuses to
-/// touch anything if the binary is not the supported build/state.
-/// When `force` is true, missing or ambiguous patch sites are skipped
-/// instead of failing (for custom/unsupported builds).
-pub fn patch_larpcity_exe(bin: &Path, force: bool) -> Result<LarpPatchReport, LarpPatchError> {
-    let bin_path = resolve_bin(bin);
-    let exe = larp_exe_path(&bin_path)?;
-    let bytes = fs::read(&exe).map_err(|e| {
-        LarpPatchError::Message(format!("Cannot read {}: {e}", exe.display()))
-    })?;
-    let sha_before = sha256_hex(&bytes);
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ExeKind {
+    /// larp.exe or vodka.exe. `force` skips sites that are not found.
+    Larp {
+        force: bool,
+    },
+    MiniXs,
+}
+
+/// The game exe that gets a license patch, and how to patch it.
+fn exe_patch_kind(bin: &Path) -> Option<(PathBuf, ExeKind)> {
+    let runner = classify_runner(bin);
+    let larp_state = larp_exe_state(bin);
+    if matches!(
+        runner,
+        RunnerKind::LarpCity | RunnerKind::Gimzzy | RunnerKind::Vodka
+    ) || matches!(larp_state, LarpExeState::Unpatched | LarpExeState::Other)
+    {
+        let exe = larp_exe_path(bin).ok()?;
+        let force = matches!(runner, RunnerKind::Gimzzy | RunnerKind::Vodka)
+            || larp_state == LarpExeState::Other;
+        return Some((exe, ExeKind::Larp { force }));
+    }
+    if runner == RunnerKind::MiniXs || minixs_exe_state(bin) == MiniXsExeState::Unpatched {
+        return minixs_exe_path(bin).map(|exe| (exe, ExeKind::MiniXs));
+    }
+    None
+}
+
+/// Patched bytes of `bytes`, or None when the exe is already patched.
+fn larp_patched_bytes(bytes: &[u8], force: bool) -> Result<Option<Vec<u8>>, LarpPatchError> {
     let states = if force {
-        classify_sites_force(&bytes)
+        classify_sites_force(bytes)
     } else {
-        classify_sites(&bytes)?
+        classify_sites(bytes)?
     };
     if states.iter().all(|s| matches!(s, SiteState::Patched)) {
-        return Ok(LarpPatchReport {
-            exe,
-            backup: None,
-            already_patched: true,
-            sha256_before: sha_before.clone(),
-            sha256_after: sha_before,
-        });
+        return Ok(None);
     }
     if !force && !states.iter().all(|s| matches!(s, SiteState::Original(_))) {
         return Err(LarpPatchError::MixedState);
     }
-    let mut patched = bytes.clone();
+    let mut patched = bytes.to_vec();
     let mut patched_count = 0usize;
     for (state, (_, repl)) in states.iter().zip(LARP_PATCH_SITES.iter()) {
         if let SiteState::Original(offset) = state {
@@ -963,88 +1202,212 @@ pub fn patch_larpcity_exe(bin: &Path, force: bool) -> Result<LarpPatchReport, La
             patched_count += 1;
         }
     }
-    if patched_count == 0 {
-        if force {
-            // Fallback: look for an `is_license_valid`-style function
-            // (`lea rax,[rip+disp]; cmp rdx,rax; sete al; ret`) which we
-            // can turn into `mov al,1; ret` to always accept licenses.
-            if let Some(off) = find_is_license_valid(&patched) {
-                const OVERRIDE: &[u8] = &[
-                    0xB0, 0x01, 0xC3, 0x90, 0x90, 0x90, 0x90, 0x90,
-                ];
-                patched[off..off + OVERRIDE.len()].copy_from_slice(OVERRIDE);
-                patched_count = 1;
-            }
-        }
-        if patched_count == 0 {
-            // Already-patched binary: the is_license_valid override is
-            // present. Report success without rewriting the file.
-            if force {
-                if let Some(_off) = find_is_license_valid_override(&bytes) {
-                    return Ok(LarpPatchReport {
-                        exe,
-                        backup: None,
-                        already_patched: true,
-                        sha256_before: sha_before.clone(),
-                        sha256_after: sha_before,
-                    });
-                }
-            }
-            return Err(LarpPatchError::Message(
-                "No patchable sites found. The binary may not be compatible with this patcher.".to_string(),
-            ));
+    if patched_count == 0 && force {
+        // Fallback: an `is_license_valid`-style function
+        // (`lea rax,[rip+disp]; cmp rdx,rax; sete al; ret`) becomes
+        // `mov al,1; ret`, so every license is accepted.
+        if let Some(off) = find_is_license_valid(&patched) {
+            const OVERRIDE: &[u8] = &[0xB0, 0x01, 0xC3, 0x90, 0x90, 0x90, 0x90, 0x90];
+            patched[off..off + OVERRIDE.len()].copy_from_slice(OVERRIDE);
+            patched_count = 1;
+        } else if find_is_license_valid_override(bytes).is_some() {
+            return Ok(None);
         }
     }
+    if patched_count == 0 {
+        return Err(LarpPatchError::Message(
+            "No patchable sites found. The binary may not be compatible with this patcher."
+                .to_string(),
+        ));
+    }
+    Ok(Some(patched))
+}
+
+/// Patched bytes of a MiniXS/MiniVI exe, or None when it is already patched.
+fn minixs_patched_bytes(bytes: &[u8]) -> Result<Option<Vec<u8>>, LarpPatchError> {
+    let (set_index, states) = classify_minxs_sites(bytes)?;
+    if states.iter().all(|s| matches!(s, SiteState::Patched)) {
+        return Ok(None);
+    }
+    if !states.iter().all(|s| matches!(s, SiteState::Original(_))) {
+        return Err(LarpPatchError::MixedState);
+    }
+    let mut patched = bytes.to_vec();
+    for (state, (_, repl)) in states.iter().zip(MINIXS_PATCH_SETS[set_index].iter()) {
+        if let SiteState::Original(offset) = state {
+            patched[*offset..*offset + repl.len()].copy_from_slice(repl);
+        }
+    }
+    Ok(Some(patched))
+}
+
+fn patched_exe_bytes(kind: ExeKind, bytes: &[u8]) -> Result<Option<Vec<u8>>, LarpPatchError> {
+    match kind {
+        ExeKind::Larp { force } => larp_patched_bytes(bytes, force),
+        ExeKind::MiniXs => minixs_patched_bytes(bytes),
+    }
+}
+
+/// True for an exe with none of this installer's patches.
+fn exe_is_pristine(kind: ExeKind, bytes: &[u8]) -> bool {
+    let all_original =
+        |states: &[SiteState]| states.iter().all(|s| matches!(s, SiteState::Original(_)));
+    match kind {
+        ExeKind::Larp { force: false } => classify_sites(bytes).is_ok_and(|s| all_original(&s)),
+        ExeKind::Larp { force: true } => {
+            find_is_license_valid(bytes).is_some()
+                && !classify_sites_force(bytes)
+                    .iter()
+                    .any(|s| matches!(s, SiteState::Patched))
+        }
+        ExeKind::MiniXs => classify_minxs_sites(bytes).is_ok_and(|(_, s)| all_original(&s)),
+    }
+}
+
+/// Patch an exe file. A pristine exe is saved as the original first. Any
+/// other state is kept as a plain backup when no original is saved yet.
+fn patch_exe_file(
+    bin: &Path,
+    exe: &Path,
+    kind: ExeKind,
+) -> Result<LarpPatchReport, LarpPatchError> {
+    let message = |what: &str, path: &Path, e: std::io::Error| {
+        LarpPatchError::Message(format!("Cannot {what} {}: {e}", path.display()))
+    };
+    let bytes = fs::read(exe).map_err(|e| message("read", exe, e))?;
+    let sha256_before = sha256_hex(&bytes);
+    let Some(patched) = patched_exe_bytes(kind, &bytes)? else {
+        return Ok(LarpPatchReport {
+            exe: exe.to_path_buf(),
+            backup: None,
+            already_patched: true,
+            sha256_after: sha256_before.clone(),
+            sha256_before,
+        });
+    };
+    let name = file_name_of(exe);
+    let saved = originals_dir(bin).join(&name);
+    let backup = if exe_is_pristine(kind, &bytes) {
+        Some(saved)
+    } else if !saved.exists() {
+        Some(backup_dir(bin).join(format!("{name}.{}", new_id())))
+    } else {
+        None
+    };
+    if let Some(path) = &backup {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| message("create", dir, e))?;
+        }
+        fs::write(path, &bytes).map_err(|e| message("save", path, e))?;
+    }
     let sha256_after = sha256_hex(&patched);
-    let backup = swap_exe_bytes(&exe, &patched, &sha256_after)?;
+    swap_exe_bytes(exe, &patched, &sha256_after)?;
     Ok(LarpPatchReport {
-        exe,
-        backup: Some(backup),
+        exe: exe.to_path_buf(),
+        backup,
         already_patched: false,
-        sha256_before: sha_before,
+        sha256_before,
         sha256_after,
     })
 }
 
-/// Restore the newest installer backup of `larp.exe` in a bin folder,
-/// backing up the current exe first.
-pub fn restore_larp_exe_backup(bin: &Path) -> Result<LarpPatchReport, LarpPatchError> {
+/// Patch `larp.exe` (or `vodka.exe`) so the runner reports every package and
+/// durable as owned. The unpatched exe is saved in the backup folder first.
+/// When `force` is true, missing or ambiguous patch sites are skipped
+/// instead of failing (for custom/unsupported builds).
+pub fn patch_larpcity_exe(bin: &Path, force: bool) -> Result<LarpPatchReport, LarpPatchError> {
     let bin_path = resolve_bin(bin);
-    let backup = find_latest_larp_exe_backup(&bin_path).ok_or(LarpPatchError::NoBackup)?;
-    let pristine = fs::read(&backup).map_err(|e| {
-        LarpPatchError::Message(format!("Cannot read backup {}: {e}", backup.display()))
-    })?;
-    let states = classify_sites(&pristine).map_err(|_| LarpPatchError::BackupNotPristine)?;
-    if !states.iter().all(|s| matches!(s, SiteState::Original(_))) {
-        return Err(LarpPatchError::BackupNotPristine);
+    let exe = larp_exe_path(&bin_path)?;
+    patch_exe_file(&bin_path, &exe, ExeKind::Larp { force })
+}
+
+/// Patch `MiniXS.exe` / `MiniVI.exe` so the xstore layer hands out valid
+/// license objects. Refuses anything that is not a supported build or state.
+pub fn patch_minixs_exe(bin: &Path) -> Result<LarpPatchReport, LarpPatchError> {
+    let Ok(bin_path) = get_game_bin(bin) else {
+        return Err(LarpPatchError::NoExe);
+    };
+    let exe = minixs_exe_path(&bin_path).ok_or(LarpPatchError::NoExe)?;
+    patch_exe_file(&bin_path, &exe, ExeKind::MiniXs)
+}
+
+enum ExeRestore {
+    NoOriginal,
+    Restored(LarpPatchReport),
+    /// The current exe is not the one the installer made from the saved
+    /// original: the game was updated after the install. It is kept.
+    Stale,
+}
+
+/// Put back the saved original of one exe, but only over the exe that the
+/// installer made from it. That never downgrades an updated game.
+fn restore_exe_original(bin: &Path, name: &str) -> Result<ExeRestore, LarpPatchError> {
+    let saved = originals_dir(bin).join(name);
+    if !saved.is_file() {
+        return Ok(ExeRestore::NoOriginal);
     }
-    let exe = bin_path.join(LARP_EXE_NAME);
+    let read = |path: &Path| {
+        fs::read(path)
+            .map_err(|e| LarpPatchError::Message(format!("Cannot read {}: {e}", path.display())))
+    };
+    let pristine = read(&saved)?;
     let sha256_after = sha256_hex(&pristine);
-    if exe.is_file() {
-        let current = fs::read(&exe).map_err(|e| {
-            LarpPatchError::Message(format!("Cannot read {}: {e}", exe.display()))
-        })?;
-        let sha_before = sha256_hex(&current);
-        let new_backup = swap_exe_bytes(&exe, &pristine, &sha256_after)?;
-        Ok(LarpPatchReport {
-            exe,
-            backup: Some(new_backup),
-            already_patched: false,
-            sha256_before: sha_before,
-            sha256_after,
-        })
+    let exe = bin.join(name);
+    let sha256_before = if exe.is_file() {
+        let current = read(&exe)?;
+        let made_from_saved = current == pristine
+            || kind_for_name(name).is_some_and(
+                |kind| matches!(patched_exe_bytes(kind, &pristine), Ok(Some(p)) if p == current),
+            );
+        if !made_from_saved {
+            move_into(&saved, &backup_dir(bin).join(LEGACY_DIR))
+                .map_err(LarpPatchError::Message)?;
+            return Ok(ExeRestore::Stale);
+        }
+        if current != pristine {
+            swap_exe_bytes(&exe, &pristine, &sha256_after)?;
+        }
+        sha256_hex(&current)
     } else {
-        fs::write(&exe, &pristine).map_err(|e| {
-            LarpPatchError::Message(format!("Cannot write {}: {e}", exe.display()))
-        })?;
-        Ok(LarpPatchReport {
-            exe,
-            backup: None,
-            already_patched: false,
-            sha256_before: String::new(),
-            sha256_after,
-        })
+        fs::write(&exe, &pristine)
+            .map_err(|e| LarpPatchError::Message(format!("Cannot write {}: {e}", exe.display())))?;
+        String::new()
+    };
+    let _ = fs::remove_file(&saved);
+    Ok(ExeRestore::Restored(LarpPatchReport {
+        exe,
+        backup: None,
+        already_patched: false,
+        sha256_before,
+        sha256_after,
+    }))
+}
+
+fn restore_first_exe(bin: &Path, names: &[&str]) -> Result<LarpPatchReport, LarpPatchError> {
+    let bin_path = resolve_bin(bin);
+    migrate_legacy(&bin_path).map_err(LarpPatchError::Message)?;
+    for name in names {
+        match restore_exe_original(&bin_path, name)? {
+            ExeRestore::NoOriginal => {}
+            ExeRestore::Restored(report) => return Ok(report),
+            ExeRestore::Stale => {
+                return Err(LarpPatchError::Message(format!(
+                    "{name} was updated after the install, so the saved original is older. The current {name} was kept."
+                )))
+            }
+        }
     }
+    Err(LarpPatchError::NoBackup)
+}
+
+/// Restore the saved original `larp.exe` (or `vodka.exe`).
+pub fn restore_larp_exe_backup(bin: &Path) -> Result<LarpPatchReport, LarpPatchError> {
+    restore_first_exe(bin, &["larp.exe", "vodka.exe"])
+}
+
+/// Restore the saved original `MiniXS.exe` / `MiniVI.exe`.
+pub fn restore_minixs_backup(bin: &Path) -> Result<LarpPatchReport, LarpPatchError> {
+    restore_first_exe(bin, &["MiniXS.exe", "MiniVI.exe"])
 }
 
 /// Patch state of a bin folder's `larp.exe` (no writes).
@@ -1075,11 +1438,7 @@ pub fn minixs_exe_state(bin: &Path) -> MiniXsExeState {
     let Ok(bin_path) = get_game_bin(bin) else {
         return MiniXsExeState::NoExe;
     };
-    let exe = if bin_path.join("MiniXS.exe").is_file() {
-        bin_path.join("MiniXS.exe")
-    } else if bin_path.join("MiniVI.exe").is_file() {
-        bin_path.join("MiniVI.exe")
-    } else {
+    let Some(exe) = minixs_exe_path(&bin_path) else {
         return MiniXsExeState::NoExe;
     };
     let Ok(bytes) = fs::read(&exe) else {
@@ -1133,154 +1492,6 @@ fn classify_minxs_sites(bytes: &[u8]) -> Result<(usize, Vec<SiteState>), LarpPat
     Err(LarpPatchError::MissingSite(0))
 }
 
-/// Patch `MiniXS.exe` / `MiniVI.exe` in a bin folder so the xstore layer
-/// hands out valid license objects. Backs the original up first; refuses to
-/// touch anything if the binary is not the supported build/state.
-pub fn patch_minixs_exe(bin: &Path) -> Result<LarpPatchReport, LarpPatchError> {
-    let Ok(bin_path) = get_game_bin(bin) else {
-        return Err(LarpPatchError::NoExe);
-    };
-    let exe_path = if bin_path.join("MiniXS.exe").is_file() {
-        bin_path.join("MiniXS.exe")
-    } else if bin_path.join("MiniVI.exe").is_file() {
-        bin_path.join("MiniVI.exe")
-    } else {
-        return Err(LarpPatchError::NoExe);
-    };
-    let bytes = fs::read(&exe_path).map_err(|e| {
-        LarpPatchError::Message(format!("Cannot read {}: {e}", exe_path.display()))
-    })?;
-    let sha_before = sha256_hex(&bytes);
-    let (set_index, states) = classify_minxs_sites(&bytes)?;
-    if states.iter().all(|s| matches!(s, SiteState::Patched)) {
-        return Ok(LarpPatchReport {
-            exe: exe_path,
-            backup: None,
-            already_patched: true,
-            sha256_before: sha_before.clone(),
-            sha256_after: sha_before,
-        });
-    }
-    if !states.iter().all(|s| matches!(s, SiteState::Original(_))) {
-        return Err(LarpPatchError::MixedState);
-    }
-    let mut patched = bytes.clone();
-    for (state, (_, repl)) in states.iter().zip(MINIXS_PATCH_SETS[set_index].iter()) {
-        if let SiteState::Original(offset) = state {
-            patched[*offset..*offset + repl.len()].copy_from_slice(repl);
-        }
-    }
-    let sha256_after = sha256_hex(&patched);
-    let backup = swap_exe_bytes(&exe_path, &patched, &sha256_after)?;
-    Ok(LarpPatchReport {
-        exe: exe_path,
-        backup: Some(backup),
-        already_patched: false,
-        sha256_before: sha_before,
-        sha256_after,
-    })
-}
-
-/// Restore the newest installer backup of `MiniXS.exe` / `MiniVI.exe` in a
-/// bin folder, backing up the current exe first.
-pub fn restore_minixs_backup(bin: &Path) -> Result<LarpPatchReport, LarpPatchError> {
-    let Ok(bin_path) = get_game_bin(bin) else {
-        return Err(LarpPatchError::NoExe);
-    };
-    let exe_path = if bin_path.join("MiniXS.exe").is_file() {
-        bin_path.join("MiniXS.exe")
-    } else if bin_path.join("MiniVI.exe").is_file() {
-        bin_path.join("MiniVI.exe")
-    } else {
-        return Err(LarpPatchError::NoExe);
-    };
-    let backup = find_latest_minixs_backup(&bin_path).ok_or(LarpPatchError::NoBackup)?;
-    let pristine = fs::read(&backup).map_err(|e| {
-        LarpPatchError::Message(format!("Cannot read backup {}: {e}", backup.display()))
-    })?;
-    let (_, states) = classify_minxs_sites(&pristine).map_err(|_| LarpPatchError::BackupNotPristine)?;
-    if !states.iter().all(|s| matches!(s, SiteState::Original(_))) {
-        return Err(LarpPatchError::BackupNotPristine);
-    }
-    let exe = exe_path.clone();
-    let sha256_after = sha256_hex(&pristine);
-    if exe.is_file() {
-        let current = fs::read(&exe).map_err(|e| {
-            LarpPatchError::Message(format!("Cannot read {}: {e}", exe.display()))
-        })?;
-        let sha_before = sha256_hex(&current);
-        let new_backup = swap_exe_bytes(&exe, &pristine, &sha256_after)?;
-        Ok(LarpPatchReport {
-            exe,
-            backup: Some(new_backup),
-            already_patched: false,
-            sha256_before: sha_before,
-            sha256_after,
-        })
-    } else {
-        fs::write(&exe, &pristine).map_err(|e| {
-            LarpPatchError::Message(format!("Cannot write {}: {e}", exe.display()))
-        })?;
-        Ok(LarpPatchReport {
-            exe,
-            backup: None,
-            already_patched: false,
-            sha256_before: String::new(),
-            sha256_after,
-        })
-    }
-}
-
-/// Find the newest `MiniXS.exe.backup-<id>` (or `MiniVI.exe.backup-<id>`) in a bin folder.
-pub fn find_latest_minixs_backup(bin: &Path) -> Option<PathBuf> {
-    let bin_path = resolve_bin(bin);
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    if !bin_path.is_dir() {
-        return None;
-    }
-    for entry in fs::read_dir(&bin_path).ok()?.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with("MiniXS.exe.backup-") && !name.starts_with("MiniVI.exe.backup-") {
-            continue;
-        }
-        let modified = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .unwrap_or(std::time::UNIX_EPOCH);
-        let candidate = (modified, entry.path());
-        if best.as_ref().is_none_or(|(t, _)| candidate.0 > *t) {
-            best = Some(candidate);
-        }
-    }
-    best.map(|(_, p)| p)
-}
-
-/// Find the newest `xinput1_4.dll.backup-<32 lowercase hex>` in a bin folder.
-pub fn find_latest_xinput_backup(bin: &Path) -> Option<PathBuf> {
-    let bin_path = resolve_bin(bin);
-    if !bin_path.is_dir() {
-        return None;
-    }
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in fs::read_dir(&bin_path).ok()?.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !is_backup_file_name(&name) {
-            continue;
-        }
-        let modified = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .unwrap_or(std::time::UNIX_EPOCH);
-        let candidate = (modified, entry.path());
-        if best.as_ref().is_none_or(|(t, _)| candidate.0 > *t) {
-            best = Some(candidate);
-        }
-    }
-    best.map(|(_, p)| p)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1332,7 +1543,10 @@ mod tests {
         let mut out = Vec::new();
         for entry in fs::read_dir(bin).unwrap().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("larp.exe.backup-") || name.starts_with("MiniXS.exe.backup-") || name.starts_with("MiniVI.exe.backup-") {
+            if name.starts_with("larp.exe.backup-")
+                || name.starts_with("MiniXS.exe.backup-")
+                || name.starts_with("MiniVI.exe.backup-")
+            {
                 out.push(entry.path());
             }
         }
@@ -1340,44 +1554,188 @@ mod tests {
         out
     }
 
-    fn backup_files(bin: &Path) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        for entry in fs::read_dir(bin).unwrap().flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("xinput1_4.dll.backup-") {
-                out.push(entry.path());
-            }
-        }
-        out.sort();
-        out
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]
-    fn install_backup_restore_cycle() {
+    fn install_update_repair_restore_cycle() {
         let root = temp_root("cycle");
-        for (parent, markers) in [
-            ("Gimzzy-Larp", &[] as &[&str]),
-            ("CNF Larp", &["larp.exe"] as &[&str]),
-        ] {
-            let bin = layout(&root, parent, "bin", markers);
-            let target = bin.join("xinput1_4.dll");
-            fs::write(&target, b"original").unwrap();
+        let bin = layout(&root, "Larp", "bin", &[]);
+        let (fake, _) = fake_larp_exe();
+        fs::write(bin.join("larp.exe"), &fake).unwrap();
+        fs::write(bin.join(DLL_NAME), b"game xinput").unwrap();
+        assert_eq!(install_state(&bin), InstallState::NotInstalled);
+        // Leftovers of an older installer version.
+        let old_id = "0123456789abcdef0123456789abcdef";
+        fs::write(bin.join(format!("{DLL_NAME}.backup-{old_id}")), PROXY_DLL).unwrap();
+        fs::write(bin.join(format!("{SLOT_FILE_NAME}.backup-{old_id}")), b"1").unwrap();
+        assert_eq!(install_state(&bin), InstallState::Older);
 
-            install_xinput(&bin).unwrap();
-            let backups = backup_files(&bin);
-            assert_eq!(backups.len(), 1, "expected one backup in {parent}");
-            assert_eq!(fs::read(&backups[0]).unwrap(), b"original");
-            assert_eq!(fs::read(&target).unwrap(), ORIGINAL_DLL);
+        // Install with controller support.
+        let report = install(&bin, true).unwrap();
+        assert!(
+            report.lines[0].starts_with("Moved 2 old backup files"),
+            "{:?}",
+            report.lines
+        );
+        assert!(legacy_backups(&bin).is_empty());
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), PROXY_DLL);
+        assert_eq!(fs::read(bin.join(COMPANION_NAME)).unwrap(), ORIGINAL_DLL);
+        assert_eq!(get_controller_slot(&bin), Some(DEFAULT_CONTROLLER_SLOT));
+        assert_eq!(
+            fs::read(originals_dir(&bin).join(DLL_NAME)).unwrap(),
+            b"game xinput"
+        );
+        assert_eq!(
+            fs::read(originals_dir(&bin).join("larp.exe")).unwrap(),
+            fake
+        );
+        assert_eq!(larp_exe_state(&bin), LarpExeState::Patched);
+        assert_eq!(install_state(&bin), InstallState::Current);
+        assert!(read_manifest(&bin).unwrap().controller);
+        assert!(!needs_repair(&bin));
+        assert_eq!(
+            names_in(&bin),
+            [
+                "UnlockDE-backup",
+                "gimzzy_controller_slot.txt",
+                "larp.exe",
+                "unlocker_original.dll",
+                "xinput1_4.dll"
+            ]
+        );
 
-            // Second identical install must not create another backup.
-            let msg = install_xinput(&bin).unwrap();
-            assert!(msg.contains("already installed"), "{msg}");
-            assert_eq!(backup_files(&bin).len(), 1);
+        // Update without controller support: the controller files go.
+        install(&bin, false).unwrap();
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), ORIGINAL_DLL);
+        assert_eq!(
+            names_in(&bin),
+            ["UnlockDE-backup", "larp.exe", "xinput1_4.dll"]
+        );
+        assert!(!read_manifest(&bin).unwrap().controller);
+        assert!(!needs_repair(&bin));
 
-            restore_xinput(&bin, &backups[0]).unwrap();
-            assert_eq!(fs::read(&target).unwrap(), b"original");
-            assert_eq!(backup_files(&bin).len(), 2);
+        // A game update puts back an unpatched exe: repair patches it again.
+        fs::write(bin.join("larp.exe"), &fake).unwrap();
+        assert!(needs_repair(&bin));
+        install(&bin, false).unwrap();
+        assert!(!needs_repair(&bin));
+        assert_eq!(larp_exe_state(&bin), LarpExeState::Patched);
+        // A deleted DLL also needs a repair.
+        fs::remove_file(bin.join(DLL_NAME)).unwrap();
+        assert!(needs_repair(&bin));
+        install(&bin, false).unwrap();
+
+        let report = restore(&bin).unwrap();
+        assert_eq!(
+            fs::read(bin.join(DLL_NAME)).unwrap(),
+            b"game xinput",
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(fs::read(bin.join("larp.exe")).unwrap(), fake);
+        assert_eq!(install_state(&bin), InstallState::NotInstalled);
+        assert_eq!(
+            names_in(&bin),
+            ["UnlockDE-backup", "larp.exe", "xinput1_4.dll"]
+        );
+        // Only the old backups stay, in the legacy folder.
+        assert_eq!(names_in(&backup_dir(&bin)), ["legacy"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_keeps_an_exe_that_the_game_updated() {
+        let root = temp_root("stale");
+        let bin = layout(&root, "Larp", "bin", &[]);
+        let (fake, _) = fake_larp_exe();
+        fs::write(bin.join("larp.exe"), &fake).unwrap();
+        install(&bin, false).unwrap();
+        assert_eq!(exe_patch_error(&bin), None);
+        // A game update brings a build that this version cannot patch.
+        fs::write(bin.join("larp.exe"), b"new game build").unwrap();
+        assert!(exe_patch_error(&bin).is_some());
+        let report = restore(&bin).unwrap();
+        assert_eq!(
+            fs::read(bin.join("larp.exe")).unwrap(),
+            b"new game build",
+            "{:?}",
+            report.lines
+        );
+        assert!(
+            report.lines.iter().any(|l| l.starts_with("larp.exe: kept")),
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(
+            fs::read(backup_dir(&bin).join(LEGACY_DIR).join("larp.exe")).unwrap(),
+            fake
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_backup_of_game_file_becomes_the_original() {
+        let root = temp_root("legacy");
+        let bin = layout(&root, "Larp", "bin", &[]);
+        let (fake, _) = fake_larp_exe();
+        let old_id = "0123456789abcdef0123456789abcdef";
+        // Old version: game exe patched, its original and the game DLL beside it.
+        fs::write(bin.join(format!("larp.exe.backup-{old_id}")), &fake).unwrap();
+        fs::write(
+            bin.join(format!("{DLL_NAME}.backup-{old_id}")),
+            b"game xinput",
+        )
+        .unwrap();
+        let mut patched = fake.clone();
+        for (i, (_, repl)) in LARP_PATCH_SITES.iter().enumerate() {
+            let off = 512 + i * 256;
+            patched[off..off + repl.len()].copy_from_slice(repl);
         }
+        fs::write(bin.join("larp.exe"), &patched).unwrap();
+        fs::write(bin.join(DLL_NAME), ORIGINAL_DLL).unwrap();
+
+        install(&bin, false).unwrap();
+        assert_eq!(
+            fs::read(originals_dir(&bin).join("larp.exe")).unwrap(),
+            fake
+        );
+        assert_eq!(
+            fs::read(originals_dir(&bin).join(DLL_NAME)).unwrap(),
+            b"game xinput"
+        );
+        restore(&bin).unwrap();
+        assert_eq!(fs::read(bin.join("larp.exe")).unwrap(), fake);
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), b"game xinput");
+        assert!(
+            !backup_dir(&bin).exists(),
+            "an empty backup folder is removed"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn controller_files_from_others_are_kept() {
+        let root = temp_root("keep");
+        let bin = layout(&root, "Larp", "bin", &["larp.exe"]);
+        fs::write(bin.join(COMPANION_NAME), b"other").unwrap();
+        fs::write(bin.join(SLOT_FILE_NAME), b"abc").unwrap();
+        assert_eq!(get_controller_slot(&bin), None);
+        let report = install(&bin, false).unwrap();
+        assert!(
+            report.lines.iter().filter(|l| l.contains("kept")).count() == 2,
+            "{:?}",
+            report.lines
+        );
+        assert!(bin.join(COMPANION_NAME).is_file());
+        assert!(bin.join(SLOT_FILE_NAME).is_file());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1473,89 +1831,16 @@ mod tests {
     }
 
     #[test]
-    fn disable_cycle() {
-        let root = temp_root("disable");
-        let bin = layout(&root, "Fresh", "bin", &["larp.exe"]);
-        let target = bin.join("xinput1_4.dll");
-
-        // Nothing installed yet.
-        let err = disable_xinput(&bin).unwrap_err();
-        assert!(err.starts_with("No xinput1_4.dll is present"), "{err}");
-
-        // Foreign DLL must be refused and left untouched.
-        fs::write(&target, b"different DLL").unwrap();
-        let err = disable_xinput(&bin).unwrap_err();
-        assert!(err.starts_with("The installed DLL does not match"), "{err}");
-        assert_eq!(fs::read(&target).unwrap(), b"different DLL");
-        assert_eq!(backup_files(&bin).len(), 0);
-
-        fs::remove_file(&target).unwrap();
-        install_xinput(&bin).unwrap();
-        disable_xinput(&bin).unwrap();
-        assert!(!target.exists());
-        let saved = backup_files(&bin);
-        assert_eq!(saved.len(), 1);
-        assert_eq!(fs::read(&saved[0]).unwrap(), ORIGINAL_DLL);
-
-        restore_xinput(&bin, &saved[0]).unwrap();
-        assert_eq!(fs::read(&target).unwrap(), ORIGINAL_DLL);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn restore_rejects_foreign_backup() {
-        let root = temp_root("restore-bad");
-        let bin = layout(&root, "Gimzzy-Larp", "bin", &[]);
-        let other = layout(&root, "Elsewhere", "bin", &["larp.exe"]);
-        // Valid-looking name, wrong folder.
-        let foreign = other.join(format!("xinput1_4.dll.backup-{}", new_id()));
-        fs::write(&foreign, b"x").unwrap();
-        assert!(restore_xinput(&bin, &foreign).is_err());
-        // Right folder, wrong name shape.
-        let wrong_name = bin.join("xinput1_4.dll.backup-short");
-        fs::write(&wrong_name, b"x").unwrap();
-        assert!(restore_xinput(&bin, &wrong_name).is_err());
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn controller_slot_roundtrip() {
-        let root = temp_root("slot");
-        let bin = layout(&root, "Gimzzy-Larp", "bin", &[]);
-        assert_eq!(get_controller_slot(&bin), None);
-        let msg = set_controller_slot(&bin, 0).unwrap();
-        assert_eq!(msg, "Controller slot saved.");
-        assert_eq!(get_controller_slot(&bin), Some(0));
-        assert_eq!(fs::read(bin.join(SLOT_FILE_NAME)).unwrap(), b"0");
-        let msg = set_controller_slot(&bin, 0).unwrap();
-        assert_eq!(msg, "Controller slot is already configured.");
-        set_controller_slot(&bin, 3).unwrap();
-        assert_eq!(get_controller_slot(&bin), Some(3));
-        // Invalid stored content reads as None.
-        fs::write(bin.join(SLOT_FILE_NAME), b"999").unwrap();
-        assert_eq!(get_controller_slot(&bin), None);
-        fs::write(bin.join(SLOT_FILE_NAME), b"abc").unwrap();
-        assert_eq!(get_controller_slot(&bin), None);
-        assert!(set_controller_slot(&bin, 256).is_err());
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn install_controller_beta_end_to_end() {
-        let root = temp_root("beta");
+    fn saved_game_folder_roundtrip() {
+        let root = temp_root("saved");
         let bin = layout(&root, "LarpCity", "bin", &["larp.exe"]);
-        install_controller_beta(&bin, 0).unwrap();
-        assert_eq!(
-            fs::read(bin.join(COMPANION_NAME)).unwrap(),
-            ORIGINAL_DLL
-        );
-        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), PROXY_DLL);
-        assert_eq!(fs::read(bin.join(SLOT_FILE_NAME)).unwrap(), b"0");
-
-        // Second run: companion already present, slot already configured.
-        let msg = install_controller_beta(&bin, 0).unwrap();
-        assert!(msg.contains("already installed"), "{msg}");
-        assert!(msg.contains("already configured"), "{msg}");
+        let file = root.join("settings").join(SAVED_BIN_FILE);
+        assert_eq!(load_game_bin_at(&file), None);
+        save_game_bin_at(&file, &bin).unwrap();
+        assert_eq!(load_game_bin_at(&file), get_game_bin(&bin).ok());
+        // A folder that no longer holds a game is not loaded.
+        fs::remove_dir_all(root.join("LarpCity")).unwrap();
+        assert_eq!(load_game_bin_at(&file), None);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1570,7 +1855,8 @@ mod tests {
 
         let report = patch_larpcity_exe(&bin, false).unwrap();
         assert!(!report.already_patched);
-        let backup = report.backup.clone().expect("patch creates a backup");
+        let backup = report.backup.clone().expect("patch saves the original");
+        assert_eq!(backup, originals_dir(&bin).join("larp.exe"));
         assert_eq!(fs::read(&backup).unwrap(), fake);
         let patched = fs::read(&exe).unwrap();
         assert_eq!(patched.len(), fake.len());
@@ -1585,14 +1871,13 @@ mod tests {
         let again = patch_larpcity_exe(&bin, false).unwrap();
         assert!(again.already_patched);
         assert!(again.backup.is_none());
-        assert_eq!(exe_backups(&bin).len(), 1);
+        assert_eq!(exe_backups(&bin).len(), 0, "no backups beside the exe");
 
-        // Restore brings the pristine bytes back (patch before writing that
-        // state away as the newest backup).
-        let restored = restore_larp_exe_backup(&bin).unwrap();
-        assert!(restored.backup.is_some(), "restore backs up the patched exe");
+        // Restore brings the pristine bytes back and uses up the saved original.
+        restore_larp_exe_backup(&bin).unwrap();
         assert_eq!(fs::read(&exe).unwrap(), fake);
         assert_eq!(larp_exe_state(&bin), LarpExeState::Unpatched);
+        assert!(!originals_dir(&bin).join("larp.exe").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1633,7 +1918,10 @@ mod tests {
 
         // Missing exe entirely.
         fs::remove_file(&exe).unwrap();
-        assert!(matches!(patch_larpcity_exe(&bin, false), Err(LarpPatchError::NoExe)));
+        assert!(matches!(
+            patch_larpcity_exe(&bin, false),
+            Err(LarpPatchError::NoExe)
+        ));
         assert_eq!(larp_exe_state(&bin), LarpExeState::NoExe);
         let _ = fs::remove_dir_all(&root);
     }
@@ -1672,7 +1960,9 @@ mod tests {
         // With force: should patch remaining Original sites (1-4) and succeed
         let report = patch_larpcity_exe(&bin, true).unwrap();
         assert!(!report.already_patched);
+        // A partly patched exe is not an original: it is kept as a plain backup.
         let backup = report.backup.clone().expect("force patch creates a backup");
+        assert_eq!(backup.parent(), Some(backup_dir(&bin).as_path()));
         assert_eq!(fs::read(&backup).unwrap(), fake);
         let patched = fs::read(&exe).unwrap();
         // Site 0 should already be patched from hand
@@ -1681,11 +1971,23 @@ mod tests {
             let off = offsets[i];
             if i == 0 {
                 // Already patched by hand, should stay patched
-                assert_eq!(&patched[off..off + repl.len()], *repl, "site {i} stays patched");
+                assert_eq!(
+                    &patched[off..off + repl.len()],
+                    *repl,
+                    "site {i} stays patched"
+                );
             } else {
                 // Should now be patched by force
-                assert_eq!(&patched[off..off + repl.len()], *repl, "site {i} patched with force");
-                assert_ne!(&patched[off..off + orig.len()], *orig, "site {i} unpatched with force");
+                assert_eq!(
+                    &patched[off..off + repl.len()],
+                    *repl,
+                    "site {i} patched with force"
+                );
+                assert_ne!(
+                    &patched[off..off + orig.len()],
+                    *orig,
+                    "site {i} unpatched with force"
+                );
             }
         }
 
@@ -1709,7 +2011,8 @@ mod tests {
 
             let report = patch_minixs_exe(&bin).unwrap();
             assert!(!report.already_patched);
-            let backup = report.backup.clone().expect("patch creates a backup");
+            let backup = report.backup.clone().expect("patch saves the original");
+            assert_eq!(backup, originals_dir(&bin).join("MiniXS.exe"));
             assert_eq!(fs::read(&backup).unwrap(), fake);
             let patched = fs::read(&exe).unwrap();
             assert_eq!(patched.len(), fake.len());
@@ -1724,15 +2027,9 @@ mod tests {
             let again = patch_minixs_exe(&bin).unwrap();
             assert!(again.already_patched);
             assert!(again.backup.is_none());
-            assert_eq!(exe_backups(&bin).len(), 1);
+            assert_eq!(exe_backups(&bin).len(), 0, "no backups beside the exe");
 
-            // Restore brings the pristine bytes back (patch before writing
-            // that state away as the newest backup).
-            let restored = restore_minixs_backup(&bin).unwrap();
-            assert!(
-                restored.backup.is_some(),
-                "restore backs up the patched exe"
-            );
+            restore_minixs_backup(&bin).unwrap();
             assert_eq!(fs::read(&exe).unwrap(), fake);
             assert_eq!(minixs_exe_state(&bin), MiniXsExeState::Unpatched);
             let _ = fs::remove_dir_all(&root);
@@ -1779,23 +2076,5 @@ mod tests {
         assert!(matches!(patch_minixs_exe(&bin), Err(LarpPatchError::NoExe)));
         assert_eq!(minixs_exe_state(&bin), MiniXsExeState::NoExe);
         let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn quick_scan_finds_game_in_common_locations() {
-        // Test that find_game_bin_auto finds a game in Desktop/Documents/Downloads etc.
-        // We can't control USERPROFILE easily, so this verifies the function exists
-        // and doesn't panic. Real detection is covered by folder_picks tests.
-        let result = find_game_bin_auto();
-        // Should not panic; may be None on test machines without a game.
-        match result {
-            Some(path) => {
-                // If found, it must resolve via get_game_bin
-                assert!(get_game_bin(&path).is_ok());
-            }
-            None => {
-                // Acceptable on machines without a game installed.
-            }
-        }
     }
 }

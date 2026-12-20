@@ -3,6 +3,7 @@
 mod app;
 mod core;
 mod diagnostic;
+mod watcher;
 
 use std::path::{Path, PathBuf};
 
@@ -103,18 +104,12 @@ fn run_larp_cli(args: &[String]) -> Option<i32> {
             } else if is_patch {
                 println!("larp.exe patched: {}", report.exe.display());
                 if let Some(backup) = &report.backup {
-                    println!("Original backed up as: {}", backup.display());
+                    println!("Unpatched exe saved as: {}", backup.display());
                 }
                 println!("SHA-256 before: {}", report.sha256_before);
                 println!("SHA-256 after:  {}", report.sha256_after);
             } else {
                 println!("Original larp.exe restored: {}", report.exe.display());
-                match &report.backup {
-                    Some(backup) => {
-                        println!("Patched exe backed up as: {}", backup.display());
-                    }
-                    None => println!("No prior larp.exe was present to back up."),
-                }
                 println!("SHA-256 after:  {}", report.sha256_after);
             }
             0
@@ -170,18 +165,12 @@ fn run_minixs_cli(args: &[String]) -> Option<i32> {
             } else if is_patch {
                 println!("MiniXS.exe patched: {}", report.exe.display());
                 if let Some(backup) = &report.backup {
-                    println!("Original backed up as: {}", backup.display());
+                    println!("Unpatched exe saved as: {}", backup.display());
                 }
                 println!("SHA-256 before: {}", report.sha256_before);
                 println!("SHA-256 after:  {}", report.sha256_after);
             } else {
                 println!("Original MiniXS.exe restored: {}", report.exe.display());
-                match &report.backup {
-                    Some(backup) => {
-                        println!("Patched exe backed up as: {}", backup.display());
-                    }
-                    None => println!("No prior MiniXS.exe was present to back up."),
-                }
                 println!("SHA-256 after:  {}", report.sha256_after);
             }
             0
@@ -197,6 +186,9 @@ fn run_minixs_cli(args: &[String]) -> Option<i32> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == watcher::WATCH_FLAG) {
+        std::process::exit(watcher::run());
+    }
     if args.iter().any(|a| a == "--check-controller") {
         std::process::exit(diagnostic::run(&args));
     }
